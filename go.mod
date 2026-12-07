@@ -1,6 +1,6 @@
 module github.com/opf/recense
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/moby/sys/mountinfo v0.7.3
