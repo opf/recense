@@ -56,6 +56,12 @@ The pod runs as root with `DAC_READ_SEARCH` and `SYS_PTRACE`, without privileged
 
 The chart assumes unique host machine IDs. On Bottlerocket or other immutable node OSs, validate scanner package coverage before relying on results; supported agent deployment does not imply complete vulnerability coverage.
 
+## Cut a release
+
+Run the [Release workflow](https://github.com/opf/recense/actions/workflows/release.yaml) on `main` and enter a tag such as `v0.2.4`. From the command line, run `gh workflow run release.yaml --ref main -f tag=v0.2.4`.
+
+The workflow creates the tag and uses it to version the binaries, Helm chart, and container image. Pushing a release tag also starts the workflow. If publishing fails, rerun the original release workflow to use the same commit.
+
 ## Resource use and local state
 
 Both deployments cap CPU at 250m and memory at 2 GiB by default. The systemd service also uses nice level 10 and idle I/O priority. Scanner subprocesses use one Go execution thread and a 512 MiB Go heap target. This target is not a process memory limit: mapped databases, page cache, and output buffers also consume memory.
@@ -120,7 +126,7 @@ go build ./cmd/recense
 helm lint charts/recense
 ```
 
-Go dependencies are pinned in `go.mod` / `go.sum`. Scanner versions are pinned in `scripts/package.sh` and `Dockerfile`. The release workflow builds Linux amd64/arm64 archives, a multi-architecture image at `ghcr.io/opf/recense`, and a packaged Helm chart. Keep chart `version`, `appVersion`, and image tag aligned with each release tag.
+Go dependencies are pinned in `go.mod` / `go.sum`. Scanner versions are pinned in `scripts/package.sh` and `Dockerfile`. The release workflow builds Linux amd64/arm64 archives, a multi-architecture image at `ghcr.io/opf/recense`, and a packaged Helm chart.
 
 Before a release, run CI and verify both VM fixture collection and container runtime discovery. Unit tests use fake scanners and local Docker/CRI API servers; they do not inspect the developer's host or containers. CI also runs real Syft/Grype scans against a disposable Docker host and writable container filesystems, and the Helm DaemonSet in a disposable kind cluster.
 
