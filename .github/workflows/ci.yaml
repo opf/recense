@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go test -race ./...
@@ -22,13 +22,13 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: shellcheck -s sh install.sh scripts/*.sh
       - run: python3 scripts/test-smoke-kubernetes.py
-      - uses: azure/setup-helm@v4.3.0
+      - uses: azure/setup-helm@v5.1.0
       - run: helm lint charts/recense && helm template recense charts/recense > /tmp/daemonset.yaml
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -43,7 +43,7 @@ jobs:
         run: scripts/smoke-storage.sh
       - name: End-to-end host and Docker collection
         run: scripts/smoke-docker.sh
-      - uses: azure/setup-helm@v4.3.0
+      - uses: azure/setup-helm@v5.1.0
       - uses: helm/kind-action@v1.15.2
         with:
           cluster_name: recense
