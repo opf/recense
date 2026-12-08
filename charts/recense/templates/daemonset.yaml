@@ -1,5 +1,19 @@
 apiVersion: apps/v1
 kind: DaemonSet
+{{- $scanContainers := ne .Values.runtime "none" }}
+{{- $hostInputs := list }}
+{{- if not $scanContainers }}
+{{- $hostInputs = list
+    (dict "name" "host-usr" "path" "/usr" "type" "Directory")
+    (dict "name" "host-os-release" "path" "/etc/os-release" "type" "File")
+    (dict "name" "host-machine-id" "path" "/etc/machine-id" "type" "File") }}
+{{- with .Values.hostPackageDatabase }}
+{{- if not (has . (list "/var/lib/dpkg" "/var/lib/rpm")) }}
+{{- fail "hostPackageDatabase must be /var/lib/dpkg, /var/lib/rpm, or empty" }}
+{{- end }}
+{{- $hostInputs = append $hostInputs (dict "name" "host-package-database" "path" . "type" "Directory") }}
+{{- end }}
+{{- end }}
 metadata:
   name: {{ .Release.Name }}
   labels:
@@ -30,7 +44,9 @@ spec:
           args:
             - --root=/host
             - --runtime={{ .Values.runtime }}
+            {{- if $scanContainers }}
             - --socket=/runtime/runtime.sock
+            {{- end }}
             - --interval={{ .Values.interval }}
             - --inventory-interval={{ .Values.inventoryInterval }}
             - --jitter={{ .Values.jitter }}
@@ -51,10 +67,15 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+              {{- if $scanContainers }}
               add: [DAC_READ_SEARCH, SYS_PTRACE]
+              {{- else }}
+              add: [DAC_READ_SEARCH]
+              {{- end }}
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            {{- if $scanContainers }}
             - name: host
               mountPath: /host
               readOnly: true
@@ -62,11 +83,22 @@ spec:
             - name: runtime
               mountPath: /runtime/runtime.sock
               readOnly: true
+            {{- else }}
+            {{- range $hostInputs }}
+            - name: {{ .name }}
+              mountPath: /host{{ .path }}
+              readOnly: true
+              {{- if eq .type "Directory" }}
+              recursiveReadOnly: Enabled
+              {{- end }}
+            {{- end }}
+            {{- end }}
             - name: cache
               mountPath: /var/lib/recense
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if $scanContainers }}
         - name: host
           hostPath:
             path: /
@@ -75,6 +107,14 @@ spec:
           hostPath:
             path: {{ .Values.socketPath | quote }}
             type: Socket
+        {{- else }}
+        {{- range $hostInputs }}
+        - name: {{ .name }}
+          hostPath:
+            path: {{ .path | quote }}
+            type: {{ .type }}
+        {{- end }}
+        {{- end }}
         - name: cache
           emptyDir:
             sizeLimit: 8Gi

@@ -259,6 +259,27 @@ func TestHostAbsoluteSymlinksDoNotReadAgentFilesystem(t *testing.T) {
 	}
 }
 
+func TestHostRebootStatusRequiresRunDirectory(t *testing.T) {
+	root := fixtureHost(t)
+	event, err := hostInventory(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := event["recense.host.reboot_required"]; found {
+		t.Fatal("reported reboot status without access to the host run directory")
+	}
+	if err := os.Mkdir(filepath.Join(root, "run"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	event, err = hostInventory(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event["recense.host.reboot_required"] != false {
+		t.Fatalf("reboot status: %#v", event["recense.host.reboot_required"])
+	}
+}
+
 func TestProcessChangeDiscardsInventory(t *testing.T) {
 	for _, failAt := range []int{1, 2} {
 		var b bytes.Buffer

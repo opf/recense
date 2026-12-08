@@ -48,6 +48,8 @@ helm upgrade --install recense \
 
 The DaemonSet requests a read-only mount of the node filesystem and uses `/run/containerd/containerd.sock`. It writes JSON to stdout for your existing Kubernetes log collector. No Kubernetes API permissions or service account token are required. Set `socketPath` for a nonstandard socket. Docker nodes can use `--set runtime=docker --set socketPath=/var/run/docker.sock`.
 
+Use `--set runtime=none` for host-only scans. The chart mounts `/usr`, OS identification files, and the package database. It requires recursive read-only support for directory mounts and omits the host root, runtime socket, and `SYS_PTRACE`. The package database defaults to `/var/lib/dpkg` for Debian and Ubuntu. If the database is already under `/usr`, set `hostPackageDatabase` to an empty string. Software installed outside these paths is outside this mode’s inventory.
+
 The chart starts with a 100m CPU / 256 MiB memory request and a 250m CPU / 2 GiB limit. Allow additional memory for large images and package inventories. Cache permits up to 8 GiB and temporary files up to 2 GiB per node. The pod requests 4 GiB of ephemeral storage and caps total usage at 11 GiB. Database updates temporarily keep both the old and new databases. Set resource reservations based on measured use.
 
 The pod uses priority -1000 and never preempts other pods. Capacity shortages can leave nodes uncovered.
