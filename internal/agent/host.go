@@ -52,7 +52,10 @@ func hostInventory(c Config) (Event, error) {
 		if err == nil {
 			event["recense.host.reboot_required"] = true
 		} else if os.IsNotExist(err) {
-			event["recense.host.reboot_required"] = false
+			// A limited host mount may not include the reboot marker directory.
+			if run, err := os.Stat(filepath.Join(c.Root, "run")); err == nil && run.IsDir() {
+				event["recense.host.reboot_required"] = false
+			}
 		}
 	}
 	return event, nil

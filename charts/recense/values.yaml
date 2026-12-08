@@ -10,6 +10,7 @@ inventoryInterval: 168h
 jitter: 15m
 scanTimeout: 45m
 runtime: containerd
+hostPackageDatabase: /var/lib/dpkg # Host-only mode. Set to empty if the database is under /usr.
 socketPath: /run/containerd/containerd.sock
 resources:
   requests:

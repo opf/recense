@@ -23,7 +23,15 @@ jobs:
       - run: shellcheck -s sh install.sh scripts/*.sh
       - run: python3 scripts/test-smoke-kubernetes.py
       - uses: azure/setup-helm@v5.1.0
-      - run: helm lint charts/recense && helm template recense charts/recense > /tmp/daemonset.yaml
+      - run: |
+          helm lint charts/recense
+          helm template recense charts/recense > /tmp/daemonset.yaml
+          helm template recense charts/recense --set runtime=none > /tmp/host-only.yaml
+          grep -q 'recursiveReadOnly: Enabled' /tmp/host-only.yaml
+          if grep -Eq '(path: /$|mountPath: /host$|/runtime/runtime.sock|SYS_PTRACE|mountPropagation|type: Socket)' /tmp/host-only.yaml; then
+            echo "Host-only scans must not have container runtime access"
+            exit 1
+          fi
   container:
     runs-on: ubuntu-latest
     steps:
