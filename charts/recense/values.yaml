@@ -41,3 +41,4 @@ nodeSelector:
   kubernetes.io/os: linux
 tolerations:
   - operator: Exists
+appArmorProfile: RuntimeDefault # RuntimeDefault on AppArmor hosts; set "" on non-AppArmor hosts such as Amazon Linux 2023.

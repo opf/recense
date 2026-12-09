@@ -72,8 +72,11 @@ func CatalogDirectory(ctx context.Context, opts Options) (_ *CatalogStats, err e
 		).
 		WithCatalogerSelection(cataloging.SelectionRequest{
 			DefaultNamesOrTags: []string{"image"},
-			RemoveNamesOrTags:  []string{"file"},
-		})
+			RemoveNamesOrTags:  []string{"file", graalVMCatalogerName},
+		}).
+		WithCatalogers(
+			pkgcataloging.NewAlwaysEnabledCatalogerReference(newStreamingGraalVMCataloger()),
+		)
 
 	splitModules := src.hasKernelModules
 	if splitModules {
