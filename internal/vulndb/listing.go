@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -46,15 +47,22 @@ func fetchListing(ctx context.Context, cfg UpdateConfig) (distribution.Archive, 
 	if address == "" {
 		address = DefaultListingURL
 	}
-	resp, err := request(ctx, cfg.client(), address)
+	base, err := parseHTTPURL(address)
+	if err != nil {
+		return entry, nil, fmt.Errorf("invalid Grype listing URL: %w", err)
+	}
+	resp, err := request(ctx, cfg.client(), base.String())
 	if err != nil {
 		return entry, nil, err
 	}
 	// Grype's v6 publisher serves latest.json. Honor the requested listing URL first.
 	if address == DefaultListingURL && resp.StatusCode == http.StatusNotFound {
 		resp.Body.Close()
-		address = officialLatestURL
-		resp, err = request(ctx, cfg.client(), address)
+		base, err = parseHTTPURL(officialLatestURL)
+		if err != nil {
+			return entry, nil, err
+		}
+		resp, err = request(ctx, cfg.client(), base.String())
 		if err != nil {
 			return entry, nil, err
 		}
@@ -78,27 +86,76 @@ func fetchListing(ctx context.Context, cfg UpdateConfig) (distribution.Archive, 
 		return entry, nil, errors.New("invalid Grype archive checksum")
 	}
 	entry.Checksum = strings.ToLower(entry.Checksum)
-	base, err := url.Parse(address)
+	source, err := resolveArchiveURL(base, entry.Path)
 	if err != nil {
 		return entry, nil, err
 	}
-	if resp.Request != nil {
-		base = resp.Request.URL
-	}
-	rawPath := entry.Path
-	if !strings.HasPrefix(rawPath, "http://") && !strings.HasPrefix(rawPath, "https://") &&
-		!strings.HasPrefix(rawPath, "/") && !strings.HasPrefix(rawPath, "./") && !strings.HasPrefix(rawPath, "../") {
-		rawPath = "./" + rawPath
-	}
-	source, err := base.Parse(rawPath)
-	if err != nil || (source.Scheme != "https" && source.Scheme != "http") || source.Host == "" || source.User != nil {
-		return entry, nil, errors.New("invalid Grype archive URL")
-	}
-	query := source.Query()
-	query.Del("checksum")
-	source.RawQuery = query.Encode()
-	source.Fragment = ""
 	return entry, source, nil
+}
+
+func parseHTTPURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		return nil, errors.New("invalid HTTP URL")
+	}
+	return u, nil
+}
+
+func resolveArchiveURL(base *url.URL, rawPath string) (*url.URL, error) {
+	if rawPath == "" || strings.ContainsAny(rawPath, "\\\x00\r\n") {
+		return nil, errors.New("invalid Grype archive URL")
+	}
+	relPath := rawPath
+	if strings.HasPrefix(rawPath, "http://") || strings.HasPrefix(rawPath, "https://") {
+		parsed, err := parseHTTPURL(rawPath)
+		if err != nil || parsed.Scheme != base.Scheme || parsed.Host != base.Host {
+			return nil, errors.New("invalid Grype archive URL")
+		}
+		relPath = parsed.Path
+	}
+	for _, seg := range strings.Split(relPath, "/") {
+		if seg == ".." {
+			return nil, errors.New("invalid Grype archive URL")
+		}
+	}
+	var joined string
+	if strings.HasPrefix(relPath, "/") {
+		joined = path.Clean(relPath)
+	} else {
+		baseDir := path.Dir("/" + strings.TrimPrefix(base.Path, "/"))
+		joined = path.Clean(path.Join(baseDir, relPath))
+	}
+	trimmed := strings.TrimPrefix(joined, "/")
+	if trimmed == "" || trimmed == "." {
+		return nil, errors.New("invalid Grype archive URL")
+	}
+	segments := strings.Split(trimmed, "/")
+	escaped := make([]string, len(segments))
+	for i, seg := range segments {
+		if !validArchiveSegment(seg) {
+			return nil, errors.New("invalid Grype archive URL")
+		}
+		escaped[i] = url.PathEscape(seg)
+	}
+	return url.Parse(base.Scheme + "://" + base.Host + "/" + strings.Join(escaped, "/"))
+}
+
+func validArchiveSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for i := range len(seg) {
+		c := seg[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '.', '_', ':', '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func selectArchive(data []byte) (distribution.Archive, error) {

@@ -288,6 +288,46 @@ func TestDefaultListingUsesOfficialLatestDocumentOn404(t *testing.T) {
 	}
 }
 
+func TestResolveArchiveURLSameOriginAndSanitization(t *testing.T) {
+	base, err := parseHTTPURL("https://grype.anchore.io/databases/v6/latest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := []struct {
+		raw  string
+		want string
+	}{
+		{
+			raw:  "vulnerability-db_v6.1.10_2026-12-08T00:21:22Z_1796710903.tar.zst",
+			want: "https://grype.anchore.io/databases/v6/vulnerability-db_v6.1.10_2026-12-08T00:21:22Z_1796710903.tar.zst",
+		},
+		{
+			raw:  "https://grype.anchore.io/databases/v6/db.tar.zst?checksum=sha256:abc#frag",
+			want: "https://grype.anchore.io/databases/v6/db.tar.zst",
+		},
+	}
+	for _, tc := range valid {
+		got, err := resolveArchiveURL(base, tc.raw)
+		if err != nil || got.String() != tc.want {
+			t.Fatalf("resolveArchiveURL(%q) = %v, %v, want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"https://evil.example/db.tar.zst",
+		"http://169.254.169.254/latest/meta-data",
+		"http://grype.anchore.io/databases/v6/db.tar.zst",
+		"../secret.tar.zst",
+		"foo/../secret.tar.zst",
+		"https://user@grype.anchore.io/databases/v6/db.tar.zst",
+		"db with spaces.tar.zst",
+	} {
+		if got, err := resolveArchiveURL(base, bad); err == nil {
+			t.Fatalf("resolveArchiveURL(%q) unexpectedly succeeded: %v", bad, got)
+		}
+	}
+}
+
 type listingTransport func(*http.Request) (*http.Response, error)
 
 func (f listingTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

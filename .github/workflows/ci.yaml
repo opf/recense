@@ -182,12 +182,18 @@ jobs:
           kind load docker-image recense:test --name recense
           kubectl create namespace recense
           # Keep Pod discovery independent of the public advisory database and registries.
+          # Nested kind on ubuntu-latest lacks AppArmor profile support in inner containerd.
           helm template recense charts/recense --namespace recense --set jitter=0s \
             --set image.repository=recense --set image.tag=test --set image.pullPolicy=Never |
-            yq 'with(select(.kind == "DaemonSet"); .spec.template.spec.containers[0].env +=
-              [{"name": "RECENSE_DB_LISTING_URL", "value": "http://127.0.0.1:1"}])' |
+            yq 'with(select(.kind == "DaemonSet");
+              .spec.template.spec.containers[0].env += [{"name": "RECENSE_DB_LISTING_URL", "value": "http://127.0.0.1:1"}] |
+              del(.spec.template.spec.containers[0].securityContext.appArmorProfile))' |
             kubectl apply --namespace recense -f -
-          kubectl rollout status daemonset/recense --namespace recense --timeout=120s
+          if ! kubectl rollout status daemonset/recense --namespace recense --timeout=120s; then
+            kubectl get pods -n recense -o wide || true
+            kubectl describe pods -n recense || true
+            exit 1
+          fi
           for _ in {1..30}; do
             if logs=$(kubectl logs daemonset/recense --namespace recense) &&
               jq -es 'any(.[]; .["recense.event.type"] == "container.discovery_completed" and
