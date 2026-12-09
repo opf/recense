@@ -18,16 +18,74 @@ jobs:
           go-version-file: go.mod
       - run: go test -race ./...
       - run: go vet ./...
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - name: Check Go vulnerabilities
+        run: |
+          set -o pipefail
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/recense ./internal/agent ./internal/k8s ./internal/protocol
+          # Syft v1.56.0 pulls github.com/blakesmith/ar (GO-2026-6905, no upstream fix).
+          # Fail on any called vulnerability with an available fix across the full module.
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -format json ./... |
+            jq -se 'all(.[]; (.finding // null) == null or .finding.trace[0].function == null or .finding.fixed_version == null)'
       - run: test -z "$(gofmt -l cmd internal)"
+      - run: python3 -m py_compile scripts/verify-parity.py
       - run: shellcheck -s sh install.sh scripts/*.sh
-      - run: python3 scripts/test-smoke-kubernetes.py
       - uses: azure/setup-helm@v5.1.0
-      - run: helm lint charts/recense && helm template recense charts/recense > /tmp/daemonset.yaml
+      - name: Validate hardened Helm manifests
+        run: |
+          set -o pipefail
+          for runtime in kubernetes none; do
+            options=()
+            if [ "$runtime" = none ]; then options=(--set runtime=none); fi
+            helm lint charts/recense "${options[@]}"
+            helm template recense charts/recense --namespace recense "${options[@]}" |
+              yq -o=json -I=0 '.' | jq -se --arg runtime "$runtime" '
+                . as $docs |
+                map(select(.kind == "DaemonSet")) | .[0].spec.template.spec as $pod |
+                ($pod.containers[] | select(.name == "recense")) as $recense |
+                ($pod.volumes | map(select(has("hostPath")))) as $host |
+                ($recense.volumeMounts | INDEX(.name)) as $mounts |
+                ($recense.args | index("--runtime=" + $runtime) != null) and
+                ($recense.args | index("--max-extract-bytes=2621440000") != null) and
+                ($recense.resources.limits | .memory == "256Mi" and .cpu == "250m") and
+                ($recense.securityContext.appArmorProfile.type == "RuntimeDefault") and
+                ($recense.securityContext.capabilities.add == ["DAC_READ_SEARCH"]) and
+                all($pod.containers[].volumeMounts[]; has("mountPropagation") | not) and
+                ($host | map(.hostPath.path) | sort ==
+                  ["/boot", "/etc/machine-id", "/etc/os-release", "/opt", "/usr", "/var/lib/dpkg"]) and
+                all($host[]; . as $volume | $mounts[$volume.name] |
+                  .mountPath == ("/host" + $volume.hostPath.path) and .readOnly == true and
+                  (if $volume.hostPath.path | startswith("/etc/") then
+                     $volume.hostPath.type == "File"
+                   else
+                     $volume.hostPath.type == "Directory" and .recursiveReadOnly == "Enabled"
+                   end)) and
+                (if $runtime == "kubernetes" then
+                   $pod.automountServiceAccountToken == true and $pod.serviceAccountName == "recense" and
+                   ($docs | map(select(.kind == "ClusterRole") | .rules) ==
+                     [[{apiGroups: [""], resources: ["pods"], verbs: ["list"]}]])
+                 else
+                   $pod.automountServiceAccountToken == false and ($pod | has("serviceAccountName") | not) and
+                   all($docs[]; .kind != "ClusterRole" and .kind != "ClusterRoleBinding" and .kind != "ServiceAccount")
+                 end)
+              '
+          done
+          for setting in hostReadOnlyDirs extraHostReadOnlyDirs; do
+            for path in / /etc /var/lib/containerd /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs; do
+              if output=$(helm template recense charts/recense --set-string "${setting}[0]=$path" 2>&1); then
+                echo "Helm accepted a forbidden $setting path: $path"
+                exit 1
+              fi
+              grep -F 'hostReadOnlyDirs and extraHostReadOnlyDirs may not mount' <<< "$output"
+            done
+          done
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go mod download
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
@@ -37,15 +95,112 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - run: docker run --rm recense:test --version
-      - run: docker run --rm --entrypoint syft recense:test version
-      - run: docker run --rm --entrypoint grype recense:test version
-      - name: Exclude EKS backing storage
-        run: scripts/smoke-storage.sh
-      - name: End-to-end host and Docker collection
-        run: scripts/smoke-docker.sh
+      - run: docker run --rm --entrypoint /usr/local/bin/recense-worker recense:test version
+      - name: Scan a host under the container resource limits
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          host="$fixture/host"
+          modules="$host/usr/lib/modules/6.8.0-1/kernel"
+          mkdir -p "$host/etc" "$host/var/lib/dpkg" "$modules" "$fixture/db/6"
+          printf 'ID=debian\nNAME=Debian\nVERSION_ID=12\n' > "$host/etc/os-release"
+          printf '0123456789abcdef0123456789abcdef\n' > "$host/etc/machine-id"
+          cat > "$host/var/lib/dpkg/status" <<'STATUS'
+          Package: recense-test-package
+          Status: install ok installed
+          Architecture: amd64
+          Version: 1.0
+          Description: offline scan fixture
+
+          STATUS
+          # Keep only /usr/lib so cataloging the module exercises the virtual /lib alias.
+          cc -x c -c -o "$modules/recense_test_module.ko" - <<'C'
+          __attribute__((section(".modinfo"), used))
+          static const char modinfo[] = "name=recense_test_module\0vermagic=6.8.0-1 SMP\0license=GPL";
+          C
+          # Seed an empty Grype DB so the real daemon can complete a full scan offline.
+          cat > "$fixture/seed-db.go" <<'GO'
+          package main
+
+          import (
+              "log"
+              "os"
+
+              v6 "github.com/anchore/grype/grype/db/v6"
+              "github.com/spf13/afero"
+          )
+
+          func main() {
+              dir := os.Args[1]
+              db, err := v6.NewWriter(v6.Config{DBDirPath: dir})
+              if err != nil {
+                  log.Fatal(err)
+              }
+              if err := db.Close(); err != nil {
+                  log.Fatal(err)
+              }
+              if err := v6.Hydrater()(dir); err != nil {
+                  log.Fatal(err)
+              }
+              if _, err := v6.WriteImportMetadata(afero.NewOsFs(), dir, "fixture"); err != nil {
+                  log.Fatal(err)
+              }
+          }
+          GO
+          GOPROXY=off go run "$fixture/seed-db.go" "$fixture/db/6"
+          docker run --rm -i --network=none --memory=256m --memory-swap=256m --cpus=0.25 \
+            --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+            --entrypoint /bin/sh recense:test -eu <<'SH' | tee "$fixture/events.jsonl"
+          cp -R /fixture/db /tmp/db
+          GOMAXPROCS=1 GOMEMLIMIT=112MiB GOGC=35 recense-worker scan-dir \
+            --root=/fixture/host --catalog-only --emit-packages=true --timeout=30s
+          recense --once --runtime=none --root=/fixture/host --host-name=scan-fixture \
+            --cache-dir=/tmp --state-file=/tmp/inventory.json --scan-timeout=30s
+          # Check the whole cgroup, including the daemon's worker subprocesses.
+          awk '$1 == "oom_kill" { found = 1; if ($2 != 0) killed = 1 } END { exit (!found || killed) }' \
+            /sys/fs/cgroup/memory.events
+          SH
+          jq -es '
+            any(.[]; .type == "package" and .package.name == "recense-test-package") and
+            any(.[]; .type == "package" and .package.name == "recense_test_module") and
+            any(.[]; .type == "inventory_completed" and .inventory.package_count >= 2) and
+            any(.[]; .["recense.event.type"] == "software.inventory" and .["recense.package.name"] == "recense-test-package") and
+            any(.[]; .["recense.event.type"] == "software.inventory" and .["recense.package.name"] == "recense_test_module") and
+            any(.[]; .["recense.event.type"] == "software.inventory_completed" and .["recense.status"] == "success") and
+            any(.[]; .["recense.event.type"] == "container.discovery_completed" and .["recense.status"] == "success" and
+              .["recense.target.container.runtime"] == "none" and .["recense.discovery.container_count"] == 0) and
+            any(.[]; .["recense.event.type"] == "vulnerability.scan_completed" and .["recense.status"] == "success")
+          ' "$fixture/events.jsonl"
       - uses: azure/setup-helm@v5.1.0
       - uses: helm/kind-action@v1.15.2
         with:
           cluster_name: recense
-      - name: End-to-end Kubernetes collection
-        run: scripts/smoke-kubernetes.sh
+      - name: Verify Kubernetes Pod discovery
+        run: |
+          set -o pipefail
+          kind load docker-image recense:test --name recense
+          kubectl create namespace recense
+          # Keep Pod discovery independent of the public advisory database and registries.
+          # Nested kind on ubuntu-latest lacks AppArmor profile support in inner containerd.
+          helm template recense charts/recense --namespace recense --set jitter=0s \
+            --set image.repository=recense --set image.tag=test --set image.pullPolicy=Never |
+            yq 'with(select(.kind == "DaemonSet");
+              .spec.template.spec.containers[0].env += [{"name": "RECENSE_DB_LISTING_URL", "value": "http://127.0.0.1:1"}] |
+              del(.spec.template.spec.containers[0].securityContext.appArmorProfile))' |
+            kubectl apply --namespace recense -f -
+          if ! kubectl rollout status daemonset/recense --namespace recense --timeout=120s; then
+            kubectl get pods -n recense -o wide || true
+            kubectl describe pods -n recense || true
+            exit 1
+          fi
+          for _ in {1..60}; do
+            if logs=$(kubectl logs daemonset/recense --namespace recense) &&
+              jq -es 'any(.[]; .["recense.event.type"] == "container.discovery_completed" and
+                .["recense.status"] == "success" and .["recense.discovery.container_count"] > 0)' <<< "$logs"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          printf '%s\n' "$logs"
+          exit 1

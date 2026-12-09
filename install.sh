@@ -19,8 +19,8 @@ tar -xzf "$tmp/$archive" -C "$tmp/unpack"
 systemctl stop recense.service 2>/dev/null || true
 install -d -m 755 /opt/recense/bin /etc/recense
 install -d -m 750 /var/lib/recense /var/log/recense
-for binary in recense syft grype; do install -m 755 "$tmp/unpack/$binary" "/opt/recense/bin/$binary"; done
-install -m 644 "$tmp/unpack/LICENSE.syft" "$tmp/unpack/LICENSE.grype" "$tmp/unpack/LICENSE" "$tmp/unpack/THIRD_PARTY.md" /opt/recense/
+for binary in recense recense-worker; do install -m 755 "$tmp/unpack/$binary" "/opt/recense/bin/$binary"; done
+install -m 644 "$tmp/unpack/LICENSE" "$tmp/unpack/THIRD_PARTY.md" /opt/recense/
 install -m 644 "$tmp/unpack/recense.service" /etc/systemd/system/recense.service
 if [ -d /etc/logrotate.d ]; then install -m 644 "$tmp/unpack/recense.logrotate" /etc/logrotate.d/recense; fi
 if [ ! -f /etc/recense/environment ]; then

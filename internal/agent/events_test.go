@@ -2,18 +2,20 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/opf/recense/internal/k8s"
 )
 
 func TestNamespacedScanFieldsIdentifyTarget(t *testing.T) {
 	var b bytes.Buffer
-	c := Config{Syft: fakeScanner(t, "syft", inventoryFixture, 0), Grype: fakeScanner(t, "grype", findingsFixture, 0), Timeout: time.Second}
-	fields := containerFields(container{ID: "app-id", Name: "app", PodName: "app-pod", PodNamespace: "production"}, "containerd")
+	db := fixtureDB()
+	c := DefaultConfig()
+	c.Worker = fixtureWorker(t, db)
+	fields := containerFields(k8s.Container{ID: "app-id", Name: "app", PodName: "app-pod", PodNamespace: "production", Runtime: "containerd"})
 	e := &emitter{writer: &b, base: Event{"host.id": "node-id", "host.name": "node-name", "service.version": "test", "deployment.environment.name": "edge", "k8s.cluster.name": "cluster"}}
-	if err := scan(context.Background(), c, e, target{Kind: "container", ID: "app-id", Fields: fields}); err != nil {
+	if err := scan(t.Context(), c, e, target{Kind: "container", ID: "app-id", ImageReference: requestedRef, Fields: fields}, db, nil); err != nil {
 		t.Fatal(err)
 	}
 	standard := map[string]bool{"timestamp": true, "service.name": true, "service.version": true, "host.id": true, "host.name": true, "deployment.environment.name": true, "k8s.cluster.name": true}

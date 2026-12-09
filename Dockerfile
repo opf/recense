@@ -6,9 +6,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/recense ./cmd/recense
-COPY scripts/fetch-scanner.sh /fetch-scanner.sh
-RUN sh /fetch-scanner.sh syft 1.56.0 linux "$TARGETARCH" /out && sh /fetch-scanner.sh grype 0.121.0 linux "$TARGETARCH" /out
+RUN export CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" && \
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/recense ./cmd/recense && \
+    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/recense-worker ./cmd/recense-worker
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*

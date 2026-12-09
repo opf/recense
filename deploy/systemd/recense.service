@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/recense/bin/recense --output /var/log/recense/events.jsonl
+ExecStart=/opt/recense/bin/recense --runtime=none --output /var/log/recense/events.jsonl
 Environment=PATH=/opt/recense/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HOME=/var/lib/recense
 Environment=XDG_CACHE_HOME=/var/lib/recense/cache
@@ -18,7 +18,7 @@ UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true
 CPUQuota=25%
-MemoryMax=2G
+MemoryMax=256M
 Nice=10
 IOSchedulingClass=idle
 
