@@ -1,6 +1,10 @@
 {{- if not (has .Values.runtime (list "kubernetes" "none")) }}
   {{- fail "runtime must be kubernetes or none" }}
 {{- end }}
+{{- $appArmorProfile := .Values.appArmorProfile }}
+{{- if not (has $appArmorProfile (list nil "" "RuntimeDefault")) }}
+  {{- fail "appArmorProfile must be RuntimeDefault or empty" }}
+{{- end }}
 {{- $packageDatabase := .Values.hostPackageDatabase }}
 {{- if not (has $packageDatabase (list nil "" "/var/lib/dpkg" "/var/lib/rpm")) }}
   {{- fail "hostPackageDatabase must be /var/lib/dpkg, /var/lib/rpm, or empty" }}
@@ -98,8 +102,10 @@ spec:
               add: [DAC_READ_SEARCH]
             seccompProfile:
               type: RuntimeDefault
+            {{- if $appArmorProfile }}
             appArmorProfile:
-              type: RuntimeDefault
+              type: {{ $appArmorProfile }}
+            {{- end }}
           volumeMounts:
             {{- range $index, $path := $hostFiles }}
             - name: host-file-{{ $index }}
