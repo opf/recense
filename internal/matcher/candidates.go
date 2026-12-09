@@ -152,7 +152,7 @@ func writeCandidates(ctx context.Context, out *scanFile, provider *pagedProvider
 		if err := ctx.Err(); err != nil {
 			return ignoreIndex{}, err
 		}
-		if i > 0 && i%50 == 0 {
+		if i > 0 && i%50 == 0 && provider.reader.pagesRead > 0 {
 			provider.reader.dropCache()
 		}
 		payload, err := payloads.get(artifact.ID(p.ID))

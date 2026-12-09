@@ -73,6 +73,34 @@ func TestResolverPaths(t *testing.T) {
 	}
 }
 
+func TestResolverBackslashPaths(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("POSIX literal backslashes are invalid on Windows")
+	}
+	root := t.TempDir()
+	unit := `usr/lib/systemd/system/system-systemd\x2dcryptsetup.slice`
+	putFile(t, root, unit, []byte("[Unit]\n"))
+	if err := os.MkdirAll(filepath.Join(root, "etc/systemd/system"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(t, "/"+unit, filepath.Join(root, "etc/systemd/system/cryptsetup.slice"))
+
+	r := testResolver(t, Options{Root: root})
+	got := byPaths(t, r, "/"+unit, "/etc/systemd/system/cryptsetup.slice")
+	if len(got) != 2 || got[0].RealPath != "/"+unit || got[1].RealPath != "/"+unit || got[1].AccessPath != "/etc/systemd/system/cryptsetup.slice" {
+		t.Fatalf("FilesByPath = %v, want /%s", got, unit)
+	}
+	for _, pattern := range []string{"**/systemd/system/*.slice", "/usr/lib/systemd/system/*.slice"} {
+		hits, err := r.FilesByGlob(pattern)
+		if err != nil {
+			t.Fatalf("FilesByGlob(%q): %v", pattern, err)
+		}
+		if len(hits) != 1 || hits[0].RealPath != "/"+unit {
+			t.Fatalf("FilesByGlob(%q) = %v, want /%s", pattern, hits, unit)
+		}
+	}
+}
+
 func TestResolverSymlinkContainment(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "root")

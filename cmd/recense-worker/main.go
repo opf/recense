@@ -117,7 +117,7 @@ func runScan(ctx context.Context, command string, args []string, stdout io.Write
 	emitPackages := flags.Bool("emit-packages", false, "emit package events")
 	catalogOnly := flags.Bool("catalog-only", false, "catalog packages without matching vulnerabilities")
 	tempDir := flags.String("temp-dir", os.TempDir(), "parent directory for scan workspace")
-	timeout := flags.Duration("timeout", 45*time.Minute, "scan timeout")
+	timeout := flags.Duration("timeout", 90*time.Minute, "scan timeout")
 	var catalogOptions catalog.Options
 	var extractOptions oci.ExtractOptions
 	if command == "scan-image" {
@@ -154,6 +154,24 @@ func runScan(ctx context.Context, command string, args []string, stdout io.Write
 		catalogOptions.BasePath = catalogOptions.Root
 	}
 
+	var buffer *bufio.Writer
+	defer func() {
+		if err == nil {
+			return
+		}
+		target := stdout
+		if buffer != nil {
+			_ = buffer.Flush()
+			target = buffer
+		}
+		enc := json.NewEncoder(target)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(protocol.WorkerEvent{Type: "error", Error: err.Error()})
+		if buffer != nil {
+			_ = buffer.Flush()
+		}
+	}()
+
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
@@ -185,7 +203,7 @@ func runScan(ctx context.Context, command string, args []string, stdout io.Write
 		}
 	}
 
-	buffer := bufio.NewWriter(stdout)
+	buffer = bufio.NewWriter(stdout)
 	defer func() { err = errors.Join(err, operationError("flush scan events", buffer.Flush())) }()
 	encoder := json.NewEncoder(buffer)
 	emit := func(event protocol.WorkerEvent) error {
@@ -280,6 +298,24 @@ func operationError(operation string, err error) error {
 		return fmt.Errorf("%s: timed out", operation)
 	case errors.Is(err, context.Canceled):
 		return fmt.Errorf("%s: canceled", operation)
+	case errors.Is(err, oci.ErrMaxExtractBytes):
+		return fmt.Errorf("%s: image exceeds maximum extracted bytes", operation)
+	case errors.Is(err, oci.ErrMaxFiles):
+		return fmt.Errorf("%s: image exceeds maximum file count", operation)
+	case errors.Is(err, oci.ErrUnsupportedTarEntry):
+		return fmt.Errorf("%s: unsupported tar entry type", operation)
+	case errors.Is(err, oci.ErrUnsafeTarPath):
+		return fmt.Errorf("%s: unsafe tar path", operation)
+	case errors.Is(err, oci.ErrPlatformMissing):
+		return fmt.Errorf("%s: image platform not found", operation)
+	case errors.Is(err, oci.ErrDigestMismatch):
+		return fmt.Errorf("%s: image digest mismatch", operation)
+	case errors.Is(err, oci.ErrUnauthorized):
+		return fmt.Errorf("%s: registry authentication failed", operation)
+	case errors.Is(err, oci.ErrImageNotFound):
+		return fmt.Errorf("%s: image not found in registry", operation)
+	case errors.Is(err, oci.ErrRateLimited):
+		return fmt.Errorf("%s: registry rate limit exceeded", operation)
 	case errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("%s: file or directory does not exist", operation)
 	case errors.Is(err, os.ErrPermission):

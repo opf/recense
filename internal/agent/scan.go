@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/opf/recense/internal/protocol"
@@ -103,9 +104,15 @@ func scan(ctx context.Context, c Config, e *emitter, t target, db protocol.DBSta
 		return nil
 	}
 	runScan := func(catalogOnly bool) error {
-		return runWorker(ctx, c, scanArgs(c, t, due || image, catalogOnly), func(line []byte) error {
+		if err := runWorker(ctx, c, scanArgs(c, t, due || image, catalogOnly), func(line []byte) error {
 			return consume(line, "")
-		})
+		}); err != nil {
+			if records.workerErr != "" && ctx.Err() == nil {
+				return errors.New(records.workerErr)
+			}
+			return err
+		}
+		return nil
 	}
 	if !db.Valid {
 		err := runScan(true)
@@ -250,11 +257,12 @@ type scanStream struct {
 	packages, findings int
 	inventory          *protocol.InventorySummary
 	summary            *protocol.ScanSummary
+	workerErr          string
 }
 
 func (s *scanStream) consume(line []byte, expected string, emitPackages bool, emit func(string, Event) error) (string, error) {
 	var event protocol.WorkerEvent
-	if s.summary != nil || json.Unmarshal(line, &event) != nil || (expected != "" && event.Type != expected) {
+	if s.summary != nil || s.workerErr != "" || json.Unmarshal(line, &event) != nil || (expected != "" && event.Type != expected) {
 		return "", errors.New("invalid recense-worker scan stream")
 	}
 	switch event.Type {
@@ -288,6 +296,11 @@ func (s *scanStream) consume(line []byte, expected string, emitPackages bool, em
 	case "summary":
 		if event.Summary != nil {
 			s.summary = event.Summary
+			return event.Type, nil
+		}
+	case "error":
+		if expected == "" && event.Error != "" && len(event.Error) <= 200 && !strings.ContainsAny(event.Error, "\r\n") {
+			s.workerErr = event.Error
 			return event.Type, nil
 		}
 	}

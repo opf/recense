@@ -4,4 +4,6 @@ package oci
 
 import "os"
 
-func dropPages(_ *os.File) {}
+func startWriteback(_ *os.File) {}
+
+func flushAndDropRange(_ *os.File, _, _ int64) {}

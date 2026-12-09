@@ -72,11 +72,12 @@ type InventorySummary struct {
 }
 
 // WorkerEvent is a single NDJSON line written by recense-worker to stdout.
-// Type is one of "package", "inventory_completed", "finding", "summary".
+// Type is one of "package", "inventory_completed", "finding", "summary", "error".
 type WorkerEvent struct {
 	Type      string            `json:"type"`
 	Package   *PackageRecord    `json:"package,omitempty"`
 	Inventory *InventorySummary `json:"inventory,omitempty"`
 	Finding   *FindingRecord    `json:"finding,omitempty"`
 	Summary   *ScanSummary      `json:"summary,omitempty"`
+	Error     string            `json:"error,omitempty"`
 }

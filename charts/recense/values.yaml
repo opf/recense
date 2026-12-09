@@ -8,7 +8,7 @@ environment: ""
 interval: 24h
 inventoryInterval: 168h
 jitter: 15m
-scanTimeout: 45m
+scanTimeout: 90m
 runtime: kubernetes # kubernetes or none
 cacheSizeLimit: 8Gi
 tmpSizeLimit: 3Gi

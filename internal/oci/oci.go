@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -13,8 +14,21 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/opf/recense/internal/protocol"
+)
+
+var (
+	ErrMaxExtractBytes     = errors.New("image exceeds maximum extracted bytes")
+	ErrMaxFiles            = errors.New("image exceeds maximum file count")
+	ErrUnsupportedTarEntry = errors.New("unsupported tar entry type")
+	ErrUnsafeTarPath       = errors.New("unsafe tar path")
+	ErrPlatformMissing     = errors.New("image index has no matching platform")
+	ErrDigestMismatch      = errors.New("image digest mismatch")
+	ErrUnauthorized        = errors.New("registry authentication failed")
+	ErrImageNotFound       = errors.New("image not found in registry")
+	ErrRateLimited         = errors.New("registry rate limit exceeded")
 )
 
 const maxMetadataBytes = 16 << 20
@@ -88,14 +102,14 @@ func Extract(ctx context.Context, opts ExtractOptions) (*protocol.ImageIdentity,
 	digest := expected
 	if expected != (v1.Hash{}) {
 		if actual, err := image.Digest(); err != nil {
-			return nil, fmt.Errorf("read image manifest digest: %w", err)
+			return nil, fmt.Errorf("read image manifest digest: %w", classifyRegistryError(err))
 		} else if actual != expected {
-			return nil, fmt.Errorf("image manifest digest mismatch: got %s, expected %s", actual, expected)
+			return nil, fmt.Errorf("%w: image manifest digest mismatch: got %s, expected %s", ErrDigestMismatch, actual, expected)
 		}
 	}
 	layers, err := image.Layers()
 	if err != nil {
-		return nil, fmt.Errorf("read image layers: %w", err)
+		return nil, fmt.Errorf("read image layers: %w", classifyRegistryError(err))
 	}
 	if len(layers) != len(config.RootFS.DiffIDs) || (manifest != nil && len(layers) != len(manifest.Layers)) {
 		return nil, errors.New("image layer count does not match its config")
@@ -148,7 +162,7 @@ func pullImage(ctx context.Context, opts ExtractOptions, platform v1.Platform) (
 	}
 	desc, err := puller.Get(ctx, ref)
 	if err != nil {
-		return nil, zero, errors.Join(fmt.Errorf("fetch pinned image manifest: %w", err), authErr)
+		return nil, zero, errors.Join(fmt.Errorf("fetch pinned image manifest: %w", classifyRegistryError(err)), authErr)
 	}
 	expected, err := v1.NewHash(ref.DigestStr())
 	if err != nil {
@@ -156,7 +170,7 @@ func pullImage(ctx context.Context, opts ExtractOptions, platform v1.Platform) (
 	}
 	digest, _, err := v1.SHA256(bytes.NewReader(desc.Manifest))
 	if err != nil || digest != expected || desc.Digest != expected {
-		return nil, zero, errors.New("registry manifest digest does not match the pinned digest")
+		return nil, zero, fmt.Errorf("%w: registry manifest digest does not match the pinned digest", ErrDigestMismatch)
 	}
 	switch {
 	case desc.MediaType.IsIndex():
@@ -190,7 +204,7 @@ func selectImage(ctx context.Context, index imageIndex, platform v1.Platform, al
 	}
 	manifest, err := index.IndexManifest()
 	if err != nil {
-		return nil, zero, err
+		return nil, zero, classifyRegistryError(err)
 	}
 	for _, descriptor := range manifest.Manifests {
 		if descriptor.Platform != nil && !platformMatches(*descriptor.Platform, platform) {
@@ -206,7 +220,7 @@ func selectImage(ctx context.Context, index imageIndex, platform v1.Platform, al
 				return nil, zero, err
 			}
 			image, digest, err := selectImage(ctx, child, platform, allowUnlabeled, depth+1)
-			if !errors.Is(err, errPlatformMissing) {
+			if !errors.Is(err, ErrPlatformMissing) {
 				return image, digest, err
 			}
 		case descriptor.MediaType.IsImage():
@@ -215,7 +229,7 @@ func selectImage(ctx context.Context, index imageIndex, platform v1.Platform, al
 			}
 			image, err := index.Image(descriptor.Digest)
 			if err != nil {
-				return nil, zero, err
+				return nil, zero, classifyRegistryError(err)
 			}
 			if descriptor.Platform == nil {
 				config, _, _, err := imageConfig(image, false)
@@ -229,10 +243,8 @@ func selectImage(ctx context.Context, index imageIndex, platform v1.Platform, al
 			return image, descriptor.Digest, nil
 		}
 	}
-	return nil, zero, fmt.Errorf("%w: %s", errPlatformMissing, platform)
+	return nil, zero, fmt.Errorf("%w: %s", ErrPlatformMissing, platform)
 }
-
-var errPlatformMissing = errors.New("image index has no matching platform")
 
 func openChildIndex(index imageIndex, digest v1.Hash) (imageIndex, error) {
 	if local, ok := index.(*archiveIndex); ok {
@@ -240,14 +252,14 @@ func openChildIndex(index imageIndex, digest v1.Hash) (imageIndex, error) {
 	}
 	child, err := index.(v1.ImageIndex).ImageIndex(digest)
 	if err != nil {
-		return nil, err
+		return nil, classifyRegistryError(err)
 	}
 	actual, err := child.Digest()
 	if err != nil {
-		return nil, err
+		return nil, classifyRegistryError(err)
 	}
 	if actual != digest {
-		return nil, errors.New("nested image index digest mismatch")
+		return nil, fmt.Errorf("%w: nested image index digest mismatch", ErrDigestMismatch)
 	}
 	return child, nil
 }
@@ -266,7 +278,7 @@ func imageConfig(image v1.Image, dockerArchive bool) (*v1.ConfigFile, *v1.Manife
 	if !dockerArchive {
 		manifest, err = image.Manifest()
 		if err != nil {
-			return nil, nil, zero, err
+			return nil, nil, zero, classifyRegistryError(err)
 		}
 		if manifest.Config.Size < 0 || manifest.Config.Size > maxMetadataBytes {
 			return nil, nil, zero, errors.New("image config exceeds metadata size limit")
@@ -274,14 +286,34 @@ func imageConfig(image v1.Image, dockerArchive bool) (*v1.ConfigFile, *v1.Manife
 	}
 	config, err := image.ConfigFile()
 	if err != nil {
-		return nil, nil, zero, fmt.Errorf("read image config: %w", err)
+		return nil, nil, zero, fmt.Errorf("read image config: %w", classifyRegistryError(err))
 	}
 	digest, err := image.ConfigName()
 	if err != nil {
-		return nil, nil, zero, err
+		return nil, nil, zero, classifyRegistryError(err)
 	}
 	if manifest != nil && digest != manifest.Config.Digest {
-		return nil, nil, zero, errors.New("image config digest mismatch")
+		return nil, nil, zero, fmt.Errorf("%w: image config digest mismatch", ErrDigestMismatch)
 	}
 	return config, manifest, digest, nil
+}
+
+func classifyRegistryError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var transportErr *transport.Error
+	if !errors.As(err, &transportErr) {
+		return err
+	}
+	switch transportErr.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: %w", ErrUnauthorized, err)
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %w", ErrImageNotFound, err)
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %w", ErrRateLimited, err)
+	default:
+		return err
+	}
 }
