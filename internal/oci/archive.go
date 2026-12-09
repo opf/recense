@@ -113,7 +113,7 @@ func verifyArchiveBlob(ctx context.Context, content io.Reader, descriptor v1.Des
 		return err
 	}
 	if count != descriptor.Size || fmt.Sprintf("%x", hash.Sum(nil)) != descriptor.Digest.Hex {
-		return fmt.Errorf("OCI archive blob size or digest mismatch: %s", descriptor.Digest)
+		return fmt.Errorf("%w: OCI archive blob size or digest mismatch: %s", ErrDigestMismatch, descriptor.Digest)
 	}
 	return nil
 }

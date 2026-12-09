@@ -24,6 +24,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 )
@@ -85,6 +86,7 @@ func TestRejectUnsafeLayerEntries(t *testing.T) {
 		{"traversal", []tarEntry{regular("../escaped", "bad")}, "unsafe tar path"},
 		{"embedded traversal", []tarEntry{regular("dir/../escaped", "bad")}, "unsafe tar path"},
 		{"absolute path", []tarEntry{regular("/escaped", "bad")}, "unsafe tar path"},
+		{"non-dir root", []tarEntry{regular(".", "bad")}, "invalid root tar entry"},
 		{"symlink target", []tarEntry{{header: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "../escaped"}}}, "escapes extraction root"},
 		{"symlink parent", []tarEntry{
 			{header: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "inside"}},
@@ -95,8 +97,7 @@ func TestRejectUnsafeLayerEntries(t *testing.T) {
 			{header: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "inside"}},
 			{header: tar.Header{Name: "hardlink", Typeflag: tar.TypeLink, Linkname: "link"}},
 		}, "is not a regular file"},
-		{"device", []tarEntry{{header: tar.Header{Name: "device", Typeflag: tar.TypeChar}}}, "unsupported tar entry"},
-		{"fifo", []tarEntry{{header: tar.Header{Name: "fifo", Typeflag: tar.TypeFifo}}}, "unsupported tar entry"},
+		{"unsupported", []tarEntry{{header: tar.Header{Name: "contiguous", Typeflag: tar.TypeCont}}}, "unsupported tar entry"},
 		{"whiteout traversal", []tarEntry{regular(".wh...", "")}, "invalid OCI whiteout target"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -112,6 +113,92 @@ func TestRejectUnsafeLayerEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRejectNulTarPaths(t *testing.T) {
+	if _, err := archivePath("bad\x00path"); !errors.Is(err, ErrUnsafeTarPath) {
+		t.Fatalf("archivePath NUL = %v, want ErrUnsafeTarPath", err)
+	}
+	if _, err := symlinkTarget("link", "bad\x00target"); !errors.Is(err, ErrUnsafeTarPath) {
+		t.Fatalf("symlinkTarget NUL = %v, want ErrUnsafeTarPath", err)
+	}
+}
+
+func TestSkipDeviceNodesAndFIFOs(t *testing.T) {
+	lower := testLayer(t,
+		regular("dev/null", "lower"),
+		regular("run/pipe", "lower"),
+		regular("shadowdir/nested", "lower"),
+		regular("keep", "ok"),
+	)
+	upper := testLayer(t,
+		tarEntry{header: tar.Header{Name: "dev/null", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3}},
+		tarEntry{header: tar.Header{Name: "sys/dev/sda", Typeflag: tar.TypeBlock, Devmajor: 8, Devminor: 0}},
+		tarEntry{header: tar.Header{Name: "run/pipe", Typeflag: tar.TypeFifo}},
+		tarEntry{header: tar.Header{Name: "shadowdir", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 5}},
+	)
+	source := dockerArchive(t, testImage(t, runtime.GOARCH, lower, upper))
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if _, err := Extract(t.Context(), ExtractOptions{Reference: source, DestDir: dest}); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, dest, "keep", "ok")
+	for _, absent := range []string{"dev/null", "run/pipe", "shadowdir", "sys"} {
+		if _, err := os.Lstat(filepath.Join(dest, absent)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists after special entry: %v", absent, err)
+		}
+	}
+	// Special entries still count against extraction file limits and reject symlink ancestors.
+	_, err := Extract(t.Context(), ExtractOptions{Reference: source, DestDir: t.TempDir(), MaxFiles: 2})
+	if !errors.Is(err, ErrMaxFiles) {
+		t.Fatalf("Extract with tight MaxFiles = %v, want ErrMaxFiles", err)
+	}
+	symSource := dockerArchive(t, testImage(t, runtime.GOARCH, testLayer(t,
+		tarEntry{header: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "inside"}},
+		tarEntry{header: tar.Header{Name: "link/null", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3}},
+	)))
+	_, err = Extract(t.Context(), ExtractOptions{Reference: symSource, DestDir: filepath.Join(t.TempDir(), "rootfs")})
+	if err == nil || !strings.Contains(err.Error(), "symlink ancestor") {
+		t.Fatalf("Extract special entry through symlink = %v, want symlink ancestor", err)
+	}
+}
+
+func TestClassifyRegistryError(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{http.StatusUnauthorized, ErrUnauthorized},
+		{http.StatusForbidden, ErrUnauthorized},
+		{http.StatusNotFound, ErrImageNotFound},
+		{http.StatusTooManyRequests, ErrRateLimited},
+	} {
+		err := classifyRegistryError(&transport.Error{StatusCode: tc.code})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("classifyRegistryError(%d) = %v, want %v", tc.code, err, tc.want)
+		}
+	}
+	raw := &transport.Error{StatusCode: http.StatusInternalServerError}
+	if got := classifyRegistryError(raw); got != raw {
+		t.Fatalf("classifyRegistryError(500) = %v, want raw error", got)
+	}
+}
+
+func TestPosixBackslashPathsAndSymlinks(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("POSIX literal backslashes are invalid on Windows")
+	}
+	unit := `usr/lib/systemd/system/system-systemd\x2dcryptsetup.slice`
+	source := dockerArchive(t, testImage(t, runtime.GOARCH, testLayer(t,
+		regular(unit, "[Unit]\n"),
+		tarEntry{header: tar.Header{Name: "etc/systemd/system/cryptsetup.slice", Typeflag: tar.TypeSymlink, Linkname: "/" + unit}},
+	)))
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if _, err := Extract(t.Context(), ExtractOptions{Reference: source, DestDir: dest}); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, dest, unit, "[Unit]\n")
+	checkFile(t, dest, "etc/systemd/system/cryptsetup.slice", "[Unit]\n")
 }
 
 func TestExtractionLimitsAcrossLayers(t *testing.T) {
@@ -300,7 +387,7 @@ func TestPullVerifiedPlatformManifest(t *testing.T) {
 	checkFile(t, dest, "arch", "arm64")
 
 	_, err = Extract(t.Context(), ExtractOptions{Reference: reference, Platform: "linux/s390x", DestDir: t.TempDir()})
-	if !errors.Is(err, errPlatformMissing) {
+	if !errors.Is(err, ErrPlatformMissing) {
 		t.Fatalf("missing platform error = %v", err)
 	}
 

@@ -46,7 +46,7 @@ func DefaultConfig() Config {
 		DBRefreshInterval: 24 * time.Hour, DBMaxAge: 48 * time.Hour,
 		MaxExtractBytes: defaultMaxExtractBytes,
 		WorkerMemLimit:  defaultWorkerMemLimit, WorkerGOGC: defaultWorkerGOGC,
-		Interval: 24 * time.Hour, InventoryInterval: 7 * 24 * time.Hour, Timeout: 45 * time.Minute,
+		Interval: 24 * time.Hour, InventoryInterval: 7 * 24 * time.Hour, Timeout: 90 * time.Minute,
 		Jitter: 15 * time.Minute, StateFile: "/var/lib/recense/inventory-snapshots.json",
 	}
 }

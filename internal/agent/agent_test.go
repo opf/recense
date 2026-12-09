@@ -642,6 +642,55 @@ exit 9
 	}
 }
 
+func TestWorkerErrorEventPreservedOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	c := collectionConfig(t, filepath.Join(dir, "worker"))
+	scriptWorker(t, c.Worker, `
+printf '%s\n' '{"type":"error","error":"extract image: image exceeds maximum extracted bytes"}'
+exit 1
+`)
+	img := target{Kind: "container", ID: "c-1", ImageReference: "example.com/repo@sha256:" + strings.Repeat("a", 64)}
+	var output bytes.Buffer
+	err := scan(t.Context(), c, &emitter{writer: &output}, img, fixtureDB(), nil)
+	if err == nil || err.Error() != "extract image: image exceeds maximum extracted bytes" {
+		t.Fatalf("scan error = %v", err)
+	}
+	scans := rowsOf(events(t, &output), "vulnerability.scan_completed")
+	if len(scans) != 1 {
+		t.Fatalf("expected 1 scan completion event, got %#v", scans)
+	}
+	assertFields(t, scans[0], Event{
+		"recense.status": "failed",
+		"recense.error":  "extract image: image exceeds maximum extracted bytes",
+	})
+}
+
+func TestWorkerErrorEventValidation(t *testing.T) {
+	emit := func(string, Event) error { return nil }
+	for _, tc := range []struct {
+		name, expected, line string
+	}{
+		{"empty", "", `{"type":"error","error":""}`},
+		{"newline", "", `{"type":"error","error":"bad\nline"}`},
+		{"too long", "", fmt.Sprintf(`{"type":"error","error":%q}`, strings.Repeat("x", 201))},
+		{"during cache replay", "finding", `{"type":"error","error":"extract image failed"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s scanStream
+			if _, err := s.consume([]byte(tc.line), tc.expected, false, emit); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+	var s scanStream
+	if kind, err := s.consume([]byte(`{"type":"error","error":"extract image failed"}`), "", false, emit); err != nil || kind != "error" {
+		t.Fatalf("valid error event failed: kind=%q err=%v", kind, err)
+	}
+	if _, err := s.consume([]byte(`{"type":"inventory_completed","inventory":{"package_count":0}}`), "", false, emit); err == nil {
+		t.Fatal("accepted record after error event")
+	}
+}
+
 func TestScanFailuresNeverReportClean(t *testing.T) {
 	db := fixtureDB()
 	for _, tc := range []struct {

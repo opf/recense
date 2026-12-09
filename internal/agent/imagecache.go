@@ -128,7 +128,10 @@ func replayCacheFile(ctx context.Context, path string, consume func([]byte) erro
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		dropPageCache(file)
+		_ = file.Close()
+	}()
 	r, err := gzip.NewReader(file)
 	if err != nil {
 		return err
@@ -210,6 +213,7 @@ func (s *cacheStream) finish() error {
 	if err := s.file.Sync(); err != nil {
 		return err
 	}
+	dropPageCache(s.file)
 	return s.file.Close()
 }
 
@@ -233,7 +237,12 @@ func (c *imageCache) commit(w *cacheWrite, requestedKey, verifiedKey string, sum
 		return err
 	}
 	_, err = file.Write(data)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+	if err := errors.Join(err, file.Sync()); err != nil {
+		_ = file.Close()
+		return err
+	}
+	dropPageCache(file)
+	if err := file.Close(); err != nil {
 		return err
 	}
 	dir, err := os.Open(w.dir)

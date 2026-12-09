@@ -80,8 +80,9 @@ func TestScanDir(t *testing.T) {
 		t.Fatalf("scan-dir with missing database returned %d, stderr %q", code, stderr)
 	}
 	events := scanEvents(t, stdout)
-	if len(events) != 2 || events[0].Type != "package" || events[0].Package == nil {
-		t.Fatalf("expected a package event and inventory completion from failed scan, got %+v", events)
+	if len(events) != 3 || events[0].Type != "package" || events[0].Package == nil ||
+		events[2].Type != "error" || !strings.Contains(events[2].Error, "match vulnerabilities") {
+		t.Fatalf("expected package, inventory completion, and error event from failed scan, got %+v", events)
 	}
 	checkInventory(t, events[1], 1)
 	checkWorkspaceEmpty(t, temp)
@@ -121,7 +122,9 @@ func TestScanImage(t *testing.T) {
 
 	output, diagnostic, code := runWorker(t, "scan-image", "--ref", ref, "--db-dir", dbDir,
 		"--platform", "registry-secret", "--temp-dir", temp)
-	if code == 0 || output != "" || diagnostic != "extract image failed\n" {
+	wantError := "extract image failed"
+	wantStdout := `{"type":"error","error":"` + wantError + `"}` + "\n"
+	if code == 0 || output != wantStdout || diagnostic != wantError+"\n" {
 		t.Fatalf("scan-image with invalid platform returned %d, stdout %q, stderr %q", code, output, diagnostic)
 	}
 	checkWorkspaceEmpty(t, temp)
@@ -130,17 +133,18 @@ func TestScanImage(t *testing.T) {
 func TestScanImageExtractionLimit(t *testing.T) {
 	temp, ref := t.TempDir(), makeDockerArchive(t)
 	for _, tc := range []struct {
-		limit string
-		want  string
+		limit      string
+		wantStdout string
+		wantStderr string
 	}{
-		{"1", "extract image failed\n"},
-		{"0", "--max-extract-bytes must be greater than zero\n"},
-		{"-1", "--max-extract-bytes must be greater than zero\n"},
+		{"1", `{"type":"error","error":"extract image: image exceeds maximum extracted bytes"}` + "\n", "extract image: image exceeds maximum extracted bytes\n"},
+		{"0", "", "--max-extract-bytes must be greater than zero\n"},
+		{"-1", "", "--max-extract-bytes must be greater than zero\n"},
 	} {
 		t.Run(tc.limit, func(t *testing.T) {
 			stdout, stderr, code := runWorker(t, "scan-image", "--ref", ref, "--catalog-only",
 				"--temp-dir", temp, "--max-extract-bytes", tc.limit)
-			if code == 0 || stdout != "" || stderr != tc.want {
+			if code == 0 || stdout != tc.wantStdout || stderr != tc.wantStderr {
 				t.Fatalf("scan-image returned %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 			checkWorkspaceEmpty(t, temp)
