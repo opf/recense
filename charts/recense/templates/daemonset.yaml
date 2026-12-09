@@ -1,3 +1,32 @@
+{{- if not (has .Values.runtime (list "kubernetes" "none")) }}
+  {{- fail "runtime must be kubernetes or none" }}
+{{- end }}
+{{- $packageDatabase := .Values.hostPackageDatabase }}
+{{- if not (has $packageDatabase (list nil "" "/var/lib/dpkg" "/var/lib/rpm")) }}
+  {{- fail "hostPackageDatabase must be /var/lib/dpkg, /var/lib/rpm, or empty" }}
+{{- end }}
+{{- $hostDirs := concat .Values.hostReadOnlyDirs .Values.extraHostReadOnlyDirs }}
+{{- $blockedPaths := list "/" "/etc" "/etc/os-release" "/etc/machine-id" "/var" "/var/lib" "/root" "/home" }}
+{{- /* Exclude runtime stores, socket directories, and special filesystems. */ -}}
+{{- $blockedTrees := list "/var/lib/containerd" "/var/lib/docker" "/var/lib/kubelet" "/run" "/var/run" "/proc" "/sys" "/dev" }}
+{{- range $path := $hostDirs }}
+  {{- if not (and (kindIs "string" $path) (hasPrefix "/" $path) (eq $path (clean $path))) }}
+    {{- fail (printf "hostReadOnlyDirs and extraHostReadOnlyDirs require absolute, normalized paths, got %q" $path) }}
+  {{- end }}
+  {{- if has $path $blockedPaths }}
+    {{- fail (printf "hostReadOnlyDirs and extraHostReadOnlyDirs may not mount %q" $path) }}
+  {{- end }}
+  {{- range $tree := $blockedTrees }}
+    {{- if or (eq $path $tree) (hasPrefix (printf "%s/" $tree) $path) }}
+      {{- fail (printf "hostReadOnlyDirs and extraHostReadOnlyDirs may not mount %q" $path) }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if $packageDatabase }}
+  {{- $hostDirs = append $hostDirs $packageDatabase }}
+{{- end }}
+{{- $hostDirs = uniq $hostDirs }}
+{{- $hostFiles := list "/etc/os-release" "/etc/machine-id" }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -15,7 +44,12 @@ spec:
         app.kubernetes.io/name: recense
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      {{- if eq .Values.runtime "kubernetes" }}
+      serviceAccountName: {{ include "recense.serviceAccountName" . | quote }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       priorityClassName: {{ .Release.Namespace }}-{{ .Release.Name }}
       terminationGracePeriodSeconds: 20
       {{- with .Values.imagePullSecrets }}
@@ -30,11 +64,21 @@ spec:
           args:
             - --root=/host
             - --runtime={{ .Values.runtime }}
-            - --socket=/runtime/runtime.sock
+            - --cache-dir=/var/lib/recense
+            - --temp-dir=/tmp
+            - --max-extract-bytes={{ .Values.maxExtractBytes | int64 }}
             - --interval={{ .Values.interval }}
             - --inventory-interval={{ .Values.inventoryInterval }}
             - --jitter={{ .Values.jitter }}
             - --scan-timeout={{ .Values.scanTimeout }}
+            - --db-refresh-interval={{ .Values.dbRefreshInterval }}
+            - --db-max-age={{ .Values.dbMaxAge }}
+            - --db-jitter={{ .Values.dbJitter }}
+            - --worker-mem-limit={{ .Values.workerMemLimit }}
+            - --worker-gogc={{ .Values.workerGogc }}
+            {{- if .Values.registryCredentialsSecret }}
+            - --docker-config=/var/run/recense/docker
+            {{- end }}
           env:
             - name: RECENSE_HOST_NAME
               valueFrom:
@@ -51,33 +95,56 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [DAC_READ_SEARCH, SYS_PTRACE]
+              add: [DAC_READ_SEARCH]
             seccompProfile:
               type: RuntimeDefault
+            appArmorProfile:
+              type: RuntimeDefault
           volumeMounts:
-            - name: host
-              mountPath: /host
+            {{- range $index, $path := $hostFiles }}
+            - name: host-file-{{ $index }}
+              mountPath: {{ printf "/host%s" $path | quote }}
               readOnly: true
-              mountPropagation: HostToContainer
-            - name: runtime
-              mountPath: /runtime/runtime.sock
+            {{- end }}
+            {{- range $index, $path := $hostDirs }}
+            - name: host-dir-{{ $index }}
+              mountPath: {{ printf "/host%s" $path | quote }}
               readOnly: true
+              recursiveReadOnly: Enabled
+            {{- end }}
             - name: cache
               mountPath: /var/lib/recense
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.registryCredentialsSecret }}
+            - name: registry-credentials
+              mountPath: /var/run/recense/docker
+              readOnly: true
+            {{- end }}
       volumes:
-        - name: host
+        {{- range $index, $path := $hostFiles }}
+        - name: host-file-{{ $index }}
           hostPath:
-            path: /
+            path: {{ $path | quote }}
+            type: File
+        {{- end }}
+        {{- range $index, $path := $hostDirs }}
+        - name: host-dir-{{ $index }}
+          hostPath:
+            path: {{ $path | quote }}
             type: Directory
-        - name: runtime
-          hostPath:
-            path: {{ .Values.socketPath | quote }}
-            type: Socket
+        {{- end }}
         - name: cache
           emptyDir:
-            sizeLimit: 8Gi
+            sizeLimit: {{ .Values.cacheSizeLimit | quote }}
         - name: tmp
           emptyDir:
-            sizeLimit: 2Gi
+            sizeLimit: {{ .Values.tmpSizeLimit | quote }}
+        {{- if .Values.registryCredentialsSecret }}
+        - name: registry-credentials
+          secret:
+            secretName: {{ .Values.registryCredentialsSecret | quote }}
+            items:
+              - key: .dockerconfigjson
+                path: config.json
+        {{- end }}

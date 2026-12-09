@@ -9,16 +9,33 @@ interval: 24h
 inventoryInterval: 168h
 jitter: 15m
 scanTimeout: 45m
-runtime: containerd
-socketPath: /run/containerd/containerd.sock
+runtime: kubernetes # kubernetes or none
+cacheSizeLimit: 8Gi
+tmpSizeLimit: 3Gi
+maxExtractBytes: 2621440000
+hostPackageDatabase: /var/lib/dpkg # Use /var/lib/rpm on RPM hosts or "" to disable.
+hostReadOnlyDirs: ["/usr", "/opt", "/boot"]
+extraHostReadOnlyDirs: []
+registryCredentialsSecret: "" # Secret with a .dockerconfigjson key, in the release namespace.
+serviceAccount:
+  create: true
+  name: "" # Defaults to the release name.
+  annotations: {}
+rbac:
+  create: true
+dbRefreshInterval: 24h
+dbMaxAge: 48h
+dbJitter: 15m
+workerMemLimit: 112MiB
+workerGogc: 35
 resources:
   requests:
-    cpu: 100m
-    memory: 256Mi
+    cpu: 50m
+    memory: 128Mi
     ephemeral-storage: 4Gi
   limits:
     cpu: 250m
-    memory: 2Gi
+    memory: 256Mi
     ephemeral-storage: 11Gi
 nodeSelector:
   kubernetes.io/os: linux

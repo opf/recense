@@ -2,10 +2,12 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -52,7 +54,9 @@ func hostInventory(c Config) (Event, error) {
 		if err == nil {
 			event["recense.host.reboot_required"] = true
 		} else if os.IsNotExist(err) {
-			event["recense.host.reboot_required"] = false
+			if run, err := os.Stat(filepath.Join(c.Root, "run")); err == nil && run.IsDir() {
+				event["recense.host.reboot_required"] = false
+			}
 		}
 	}
 	return event, nil
@@ -124,7 +128,7 @@ func checkUpdates(ctx context.Context, c Config) Event {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	output, err := commandOutput(ctx, name, args, nil, 4<<20)
+	output, err := updateCommandOutput(ctx, name, args)
 	if err != nil {
 		return Event{"recense.status": "failed", "recense.error": err.Error()}
 	}
@@ -165,3 +169,35 @@ for package in cache:
         count += 1
 print(json.dumps({'recense.host.updates.security_updates_pending': count}))
 `
+
+type updateOutput struct {
+	bytes.Buffer
+}
+
+func (b *updateOutput) Write(p []byte) (int, error) {
+	if len(p) > (4<<20)-b.Len() {
+		return 0, fmt.Errorf("update check output exceeds 4 MiB")
+	}
+	return b.Buffer.Write(p)
+}
+
+func updateCommandOutput(ctx context.Context, name string, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = []string{"LC_ALL=C", "LANG=C"}
+	for _, key := range []string{"PATH", "HOME", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	var out updateOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%s: %w", filepath.Base(name), err)
+	}
+	return out.Bytes(), nil
+}
